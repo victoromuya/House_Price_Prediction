@@ -1,0 +1,52 @@
+{
+    "binary_columns": [
+        "mainroad",
+        "guestroom",
+        "basement",
+        "hotwaterheating",
+        "airconditioning",
+        "prefarea"
+    ],
+    "original_columns": [
+        "price",
+        "area",
+        "bedrooms",
+        "bathrooms",
+        "stories",
+        "mainroad",
+        "guestroom",
+        "basement",
+        "hotwaterheating",
+        "airconditioning",
+        "parking",
+        "prefarea",
+        "furnishingstatus"
+    ],
+    "processed_columns": [
+        "area",
+        "bedrooms",
+        "bathrooms",
+        "stories",
+        "mainroad",
+        "guestroom",
+        "basement",
+        "hotwaterheating",
+        "airconditioning",
+        "parking",
+        "prefarea",
+        "furnishing_semi-furnished",
+        "furnishing_unfurnished",
+        "area_bedroom",
+        "area_bathroom",
+        "bed_bath_ratio",
+        "total_rooms",
+        "luxury_score"
+    ],
+    "target_column": "price",
+    "model_type": "Lasso Regression",
+    "model_performance": {
+        "test_r2": 0.6604718643156047,
+        "test_rmse": 1310026.2640238688,
+        "test_mae": 969511.9002204828
+    }
+}
