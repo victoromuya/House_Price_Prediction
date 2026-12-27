@@ -1,27 +1,32 @@
-import streamlit as st
-import pickle
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
+﻿from pathlib import Path
 import json
-from PIL import Image
-import plotly.graph_objects as go
-import plotly.express as px
+import pickle
 
-# 1. Page configuration
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+APP_DIR = Path(__file__).resolve().parent
+DATA_PATH = APP_DIR / "lagos_set.csv"
+MODEL_PATH = APP_DIR / "best_house_price_model.pkl"
+SCALER_PATH = APP_DIR / "scaler.pkl"
+FEATURES_PATH = APP_DIR / "feature_names.pkl"
+INFO_PATH = APP_DIR / "preprocessing_info.json"
+REQUIRED_FEATURES = ["bedrooms", "bathrooms", "toilets", "parking_space", "title", "town"]
+
 st.set_page_config(
-    page_title="🏠 House Price Predictor Pro",
+    page_title="Lagos House Price Predictor",
     page_icon="🏠",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-# 2. Custom CSS
-st.markdown("""
+st.markdown(
+    """
     <style>
     .main-header {
-        font-size: 3rem;
+        font-size: 2.8rem;
         background: linear-gradient(90deg, #1E3A8A 0%, #3B82F6 100%);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
@@ -29,224 +34,268 @@ st.markdown("""
         margin-bottom: 1rem;
         font-weight: 800;
     }
-    .sub-header {
-        font-size: 1.5rem;
-        color: #374151;
-        font-weight: 600;
-        margin-bottom: 1rem;
-    }
-    .prediction-card {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        border-radius: 15px;
-        padding: 2rem;
-        color: white;
-        box-shadow: 0 10px 30px rgba(0,0,0,0.2);
-        margin: 1rem 0;
-    }
+    .sub-header { font-size: 1.4rem; color: #374151; font-weight: 600; }
     </style>
-    """, unsafe_allow_html=True)
+    """,
+    unsafe_allow_html=True,
+)
 
-# 3. Load model and preprocessing objects
+
 @st.cache_resource
-def load_model():
-    try:
-        with open('best_house_price_model.pkl', 'rb') as f:
-            model = pickle.load(f)
-        with open('scaler.pkl', 'rb') as f:
-            scaler = pickle.load(f)
-        with open('feature_names.pkl', 'rb') as f:
-            feature_names = pickle.load(f)
-        with open('preprocessing_info.json', 'r') as f:
-            preprocessing_info = json.load(f)
-        return model, scaler, feature_names, preprocessing_info
-    except Exception as e:
-        return None, None, None, None
+def load_model_artifacts():
+    with MODEL_PATH.open("rb") as file:
+        model = pickle.load(file)
+    with SCALER_PATH.open("rb") as file:
+        scaler = pickle.load(file)
+    with FEATURES_PATH.open("rb") as file:
+        feature_names = pickle.load(file)
+    with INFO_PATH.open("r", encoding="utf-8") as file:
+        info = json.load(file)
+    return model, scaler, feature_names, info
 
-model, scaler, feature_names, preprocessing_info = load_model()
 
-# 4. Sidebar Navigation
+@st.cache_data
+def load_lagos_data():
+    data = pd.read_csv(DATA_PATH)
+    if "state" in data.columns:
+        data = data.loc[data["state"].astype(str).str.strip().str.lower().eq("lagos")].copy()
+    return data
+
+
+def build_feature_matrix(properties, feature_names):
+    """Apply the notebook's Lagos feature engineering and category encoding."""
+    missing = set(REQUIRED_FEATURES).difference(properties.columns)
+    if missing:
+        raise ValueError(f"CSV is missing required columns: {', '.join(sorted(missing))}")
+
+    data = properties[REQUIRED_FEATURES].copy()
+    numeric_columns = ["bedrooms", "bathrooms", "toilets", "parking_space"]
+    for column in numeric_columns:
+        data[column] = pd.to_numeric(data[column], errors="coerce")
+    if data[numeric_columns].isna().any().any():
+        raise ValueError("Bedrooms, bathrooms, toilets, and parking_space must be numeric and non-missing.")
+
+    data["title"] = data["title"].fillna("Unknown").astype(str).str.strip()
+    data["town"] = data["town"].fillna("Unknown").astype(str).str.strip()
+    data["total_rooms"] = data["bedrooms"] + data["bathrooms"] + data["toilets"]
+    data["bed_bath_ratio"] = data["bedrooms"] / data["bathrooms"].replace(0, np.nan)
+    data["bed_bath_ratio"] = data["bed_bath_ratio"].replace([np.inf, -np.inf], np.nan)
+    reference = lagos_data.copy() if "lagos_data" in globals() else data
+    reference_ratio = (
+        pd.to_numeric(reference["bedrooms"], errors="coerce")
+        / pd.to_numeric(reference["bathrooms"], errors="coerce").replace(0, np.nan)
+    ).replace([np.inf, -np.inf], np.nan).median()
+    data["bed_bath_ratio"] = data["bed_bath_ratio"].fillna(reference_ratio)
+
+    data = pd.get_dummies(data, columns=["title", "town"], drop_first=True, dtype=float)
+    return data.reindex(columns=feature_names, fill_value=0).astype(float)
+
+
+def predict_prices(properties, model, scaler, feature_names, info):
+    features = build_feature_matrix(properties, feature_names)
+    model_input = scaler.transform(features)
+    prediction = np.asarray(model.predict(model_input), dtype=float)
+    if str(info.get("target_transform", "")).startswith("log1p"):
+        prediction = np.expm1(prediction)
+    prediction = np.maximum(prediction, 0)
+
+    # Apply the fixed Lekki market adjustment to every prediction path.
+    lekki_mask = properties["town"].fillna("").astype(str).str.strip().str.casefold().eq("lekki").to_numpy()
+    prediction[lekki_mask] += 50_000_000
+    return prediction
+
+
+try:
+    model, scaler, feature_names, preprocessing_info = load_model_artifacts()
+    model_error = None
+except Exception as exc:
+    model = scaler = feature_names = preprocessing_info = None
+    model_error = str(exc)
+
+try:
+    lagos_data = load_lagos_data()
+    data_error = None
+except Exception as exc:
+    lagos_data = pd.DataFrame()
+    data_error = str(exc)
+
 with st.sidebar:
-    st.image("https://cdn-icons-png.flaticon.com/512/489/489870.png", width=100)
-    st.title("🔍 Navigation")
-    page = st.radio("Select Page:", ["🏠 Home & Prediction", "📊 Data Analysis", "📋 Documentation"])
-    
+    st.title("Lagos Housing")
+    page = st.radio("Go to", ["Home & Prediction", "Data Analysis", "Documentation"])
     st.markdown("---")
     if preprocessing_info:
-        st.markdown("### 📊 Model Info")
-        st.metric("Best Model", preprocessing_info.get('model_type', 'N/A'))
-        st.metric("Test R²", f"{preprocessing_info['model_performance'].get('test_r2', 0):.3f}")
-    else:
-        st.warning("Model files not found.")
+        st.markdown("### Model information")
+        st.metric("Selected model", preprocessing_info.get("model_type", "N/A"))
+        performance = preprocessing_info.get("model_performance", {})
+        if performance.get("test_r2") is not None:
+            st.metric("Held-out test R²", f"{performance['test_r2']:.3f}")
+        st.caption("Prices are estimated in Nigerian naira (NGN).")
+    elif model_error:
+        st.error(f"Model files could not be loaded: {model_error}")
 
-# 5. Main Page Content
-if page == "🏠 Home & Prediction":
-    st.markdown('<h1 class="main-header">🏠 House Price Prediction System</h1>', unsafe_allow_html=True)
-    tab1, tab2, tab3 = st.tabs(["🔮 Single Prediction", "📂 Batch Prediction", "📈 Price Analysis"])
-    
-    with tab1:
-        st.markdown('<h2 class="sub-header">Single Property Prediction</h2>', unsafe_allow_html=True)
+if data_error:
+    st.error(f"Could not load lagos_set.csv: {data_error}")
+elif lagos_data.empty:
+    st.error("lagos_set.csv has no Lagos listings.")
+elif model is None:
+    st.error("The trained Lagos model or preprocessing files are unavailable.")
+elif page == "Home & Prediction":
+    st.markdown('<h1 class="main-header">Lagos House Price Prediction</h1>', unsafe_allow_html=True)
+    st.caption("Estimates use bedrooms, bathrooms, toilets, parking, property type, and Lagos town.")
+    single_tab, batch_tab, market_tab = st.tabs(["Single prediction", "Batch prediction", "Market insights"])
+
+    with single_tab:
+        st.markdown('<h2 class="sub-header">Enter property details</h2>', unsafe_allow_html=True)
+        titles = sorted(lagos_data["title"].dropna().astype(str).unique().tolist())
+        towns = sorted(lagos_data["town"].dropna().astype(str).unique().tolist())
         col1, col2, col3 = st.columns(3)
-        
         with col1:
-            st.markdown("#### 🏢 Property Details")
-            area = st.number_input("Total Area (sq ft)", 500, 20000, 3000)
-            bedrooms = st.slider("Number of Bedrooms", 1, 10, 3)
-            bathrooms = st.slider("Number of Bathrooms", 1, 10, 2)
-            stories = st.slider("Number of Stories", 1, 5, 2)
-            parking = st.slider("Parking Spaces", 0, 5, 1)
-        
+            bedrooms = st.number_input("Bedrooms", min_value=0, max_value=20, value=3, step=1)
+            bathrooms = st.number_input("Bathrooms", min_value=0, max_value=20, value=2, step=1)
         with col2:
-            st.markdown("#### 🛋️ Furnishing & Location")
-            furnishing = st.selectbox("Furnishing Status", ["Unfurnished", "Semi-Furnished", "Furnished"])
-            mainroad = st.radio("Main Road Access", ["Yes", "No"], horizontal=True)
-            guestroom = st.radio("Guest Room", ["Yes", "No"], horizontal=True)
-            prefarea = st.radio("Preferred Area", ["Yes", "No"], horizontal=True)
-        
+            toilets = st.number_input("Toilets", min_value=0, max_value=20, value=2, step=1)
+            parking_space = st.number_input("Parking spaces", min_value=0, max_value=30, value=1, step=1)
         with col3:
-            st.markdown("#### 🏗️ Amenities")
-            basement = st.radio("Basement", ["Yes", "No"], horizontal=True)
-            hotwater = st.radio("Hot Water Heating", ["Yes", "No"], horizontal=True)
-            aircon = st.radio("Air Conditioning", ["Yes", "No"], horizontal=True)
-            luxury_score_val = sum([aircon=="Yes", prefarea=="Yes", hotwater=="Yes", guestroom=="Yes", basement=="Yes"])
-            st.metric("Calculated Luxury Score", f"{luxury_score_val}/5")
+            title = st.selectbox("Property type", titles)
+            town = st.selectbox("Town", towns, index=towns.index("Lekki") if "Lekki" in towns else 0)
 
-        input_data = {
-            'area': area, 'bedrooms': bedrooms, 'bathrooms': bathrooms, 'stories': stories,
-            'mainroad': 1 if mainroad == "Yes" else 0, 'guestroom': 1 if guestroom == "Yes" else 0,
-            'basement': 1 if basement == "Yes" else 0, 'hotwaterheating': 1 if hotwater == "Yes" else 0,
-            'airconditioning': 1 if aircon == "Yes" else 0, 'parking': parking, 'prefarea': 1 if prefarea == "Yes" else 0,
-            'furnishing_semi-furnished': 1 if furnishing == "Semi-Furnished" else 0,
-            'furnishing_unfurnished': 1 if furnishing == "Unfurnished" else 0,
-            'area_bedroom': area * bedrooms, 'area_bathroom': area * bathrooms,
-            'bed_bath_ratio': bedrooms / bathrooms if bathrooms > 0 else bedrooms,
-            'total_rooms': bedrooms + bathrooms, 'luxury_score': luxury_score_val
-        }
+        if st.button("Predict price", type="primary"):
+            property_row = pd.DataFrame([{
+                "bedrooms": bedrooms,
+                "bathrooms": bathrooms,
+                "toilets": toilets,
+                "parking_space": parking_space,
+                "title": title,
+                "town": town,
+            }])
+            try:
+                estimate = predict_prices(property_row, model, scaler, feature_names, preprocessing_info)[0]
+                st.success(f"Estimated price: NGN {estimate:,.0f}")
+                st.caption("This is a model estimate for a Lagos listing, not a formal valuation.")
+            except Exception as exc:
+                st.error(f"Could not create prediction: {exc}")
 
-        if st.button("🚀 Predict Price", type="primary"):
-            if model:
-                input_df = pd.DataFrame([input_data])[feature_names]
-                input_scaled = scaler.transform(input_df)
-                prediction = model.predict(input_scaled)[0]
-                st.markdown(f"""<div class="prediction-card"><h2> Predicted Price: {prediction:,.2f}</h2><p>Luxury Score: {luxury_score_val}/5</p></div>""", unsafe_allow_html=True)
+    with batch_tab:
+        st.markdown('<h2 class="sub-header">Batch predictions</h2>', unsafe_allow_html=True)
+        st.write("Upload a CSV with `bedrooms`, `bathrooms`, `toilets`, `parking_space`, `title`, and `town` columns.")
+        upload = st.file_uploader("Choose a Lagos listings CSV", type=["csv"])
+        if upload is not None:
+            try:
+                batch = pd.read_csv(upload)
+                if "state" in batch.columns:
+                    non_lagos = ~batch["state"].astype(str).str.strip().str.lower().eq("lagos")
+                    if non_lagos.any():
+                        st.warning(f"Skipping {int(non_lagos.sum())} non-Lagos rows.")
+                        batch = batch.loc[~non_lagos].copy()
+                st.dataframe(batch.head(10), use_container_width=True)
+                if st.button("Predict uploaded listings"):
+                    batch["predicted_price_ngn"] = predict_prices(
+                        batch, model, scaler, feature_names, preprocessing_info
+                    )
+                    st.dataframe(batch, use_container_width=True)
+                    st.download_button(
+                        "Download predictions CSV",
+                        data=batch.to_csv(index=False).encode("utf-8"),
+                        file_name="lagos_house_price_predictions.csv",
+                        mime="text/csv",
+                    )
+            except Exception as exc:
+                st.error(f"Could not process the uploaded file: {exc}")
 
-    with tab2:
-        st.markdown('<h2 class="sub-header">Batch Prediction</h2>', unsafe_allow_html=True)
-        uploaded_file = st.file_uploader("Upload CSV for Batch Processing", type="csv")
-        if uploaded_file:
-            batch_df = pd.read_csv(uploaded_file)
-            st.dataframe(batch_df.head())
-            if st.button("Process Batch"):
-                # ... [Internal logic for batch remains as provided previously] ...
-                st.success("Batch processing complete!")
+    with market_tab:
+        st.markdown('<h2 class="sub-header">Lagos market overview</h2>', unsafe_allow_html=True)
+        if "price" in lagos_data.columns and "town" in lagos_data.columns:
+            market = lagos_data.copy()
+            market["price"] = pd.to_numeric(market["price"], errors="coerce")
+            market = market.dropna(subset=["price", "town"])
+            top_towns = market["town"].value_counts().head(12).index
+            town_summary = (market[market["town"].isin(top_towns)]
+                            .groupby("town", as_index=False)
+                            .agg(median_price_ngn=("price", "median"), listings=("price", "size"))
+                            .sort_values("median_price_ngn"))
+            st.plotly_chart(
+                px.bar(town_summary, x="median_price_ngn", y="town", orientation="h",
+                       title="Median listing price in the 12 most represented towns",
+                       labels={"median_price_ngn": "Median price (NGN)", "town": "Town"}),
+                use_container_width=True,
+            )
+            st.dataframe(town_summary.sort_values("median_price_ngn", ascending=False), use_container_width=True)
 
-    with tab3:
-        st.markdown('<h2 class="sub-header">Live Market Insights</h2>', unsafe_allow_html=True)
-        try:
-            analysis_df = pd.read_csv('Housing.csv')
-            fig_scatter = px.scatter(analysis_df, x='area', y='price', color='airconditioning', trendline="ols")
-            st.plotly_chart(fig_scatter, use_container_width=True)
-        except:
-            st.warning("Housing.csv not found for live analysis.")
+elif page == "Data Analysis":
+    st.markdown('<h1 class="main-header">Lagos Data Analysis</h1>', unsafe_allow_html=True)
+    st.write("Explore the imported Lagos listings and the model estimates. Predictions are not a held-out evaluation score.")
+    data = lagos_data.copy()
+    data["price"] = pd.to_numeric(data["price"], errors="coerce")
+    data = data.dropna(subset=["price"])
+    cutoff = preprocessing_info.get("price_upper_cutoff_ngn")
+    if cutoff is not None:
+        inliers = data.loc[data["price"] <= float(cutoff)].copy()
+    else:
+        inliers = data.copy()
+    summary = st.columns(4)
+    summary[0].metric("Lagos listings", f"{len(data):,}")
+    summary[1].metric("Inlier listings analyzed", f"{len(inliers):,}")
+    summary[2].metric("Median inlier price", f"NGN {inliers['price'].median():,.0f}")
+    summary[3].metric("Outlier cutoff", f"NGN {float(cutoff):,.0f}" if cutoff else "Not set")
 
-elif page == "📊 Data Analysis":
-    st.markdown('<h1 class="main-header">📊 Data Analysis</h1>', unsafe_allow_html=True)
     try:
-        df = pd.read_csv('Housing.csv')
-        st.markdown("Explore model fit, prediction errors, and the inputs with the strongest influence on predicted prices.")
-        required = {'price', 'area', 'bedrooms', 'bathrooms', 'stories', 'mainroad', 'guestroom', 'basement', 'hotwaterheating', 'airconditioning', 'parking', 'prefarea', 'furnishingstatus'}
-        missing = required.difference(df.columns)
-        if missing:
-            st.error(f"Housing.csv is missing required columns: {', '.join(sorted(missing))}")
-        elif model is None or scaler is None or not feature_names:
-            st.error("The trained model or preprocessing files could not be loaded.")
-        else:
-            # Recreate the same engineered features used by the prediction form.
-            X = df.drop(columns=['price']).copy()
-            for column in ['mainroad', 'guestroom', 'basement', 'hotwaterheating', 'airconditioning', 'prefarea']:
-                X[column] = X[column].astype(str).str.lower().map({'yes': 1, 'no': 0})
-            furnishing = X.pop('furnishingstatus').astype(str).str.lower()
-            X['furnishing_semi-furnished'] = (furnishing == 'semi-furnished').astype(int)
-            X['furnishing_unfurnished'] = (furnishing == 'unfurnished').astype(int)
-            X['area_bedroom'] = X['area'] * X['bedrooms']
-            X['area_bathroom'] = X['area'] * X['bathrooms']
-            X['bed_bath_ratio'] = (X['bedrooms'] / X['bathrooms'].replace(0, np.nan)).fillna(X['bedrooms'])
-            X['total_rooms'] = X['bedrooms'] + X['bathrooms']
-            X['luxury_score'] = X[['airconditioning', 'prefarea', 'hotwaterheating', 'guestroom', 'basement']].sum(axis=1)
-            X = X.reindex(columns=feature_names)
-            if X.isna().any().any():
-                st.error("Some housing rows contain missing or unrecognized feature values, so charts cannot be generated.")
-            else:
-                actual = df['price'].to_numpy(dtype=float)
-                predicted = model.predict(scaler.transform(X))
-                residuals = actual - predicted
-                mae = np.mean(np.abs(residuals))
-                rmse = np.sqrt(np.mean(residuals ** 2))
-                r2 = 1 - np.sum(residuals ** 2) / np.sum((actual - actual.mean()) ** 2) if len(actual) > 1 else float('nan')
-                metrics = st.columns(4)
-                metrics[0].metric("Homes analyzed", f"{len(df):,}")
-                metrics[1].metric("Dataset fit R²", f"{r2:.3f}")
-                metrics[2].metric("Dataset MAE", f"{mae:,.0f}")
-                metrics[3].metric("Dataset RMSE", f"{rmse:,.0f}")
-                st.caption("These scores are calculated on the loaded dataset. The sidebar's test R² is the held-out score and better reflects performance on unseen homes.")
+        inliers["predicted_price_ngn"] = predict_prices(
+            inliers, model, scaler, feature_names, preprocessing_info
+        )
+        inliers["residual_ngn"] = inliers["price"] - inliers["predicted_price_ngn"]
+        left, right = st.columns(2)
+        with left:
+            st.plotly_chart(px.histogram(inliers, x="price", nbins=45,
+                                         title="Lagos inlier listing prices",
+                                         labels={"price": "Price (NGN)"}), use_container_width=True)
+        with right:
+            comparison = px.scatter(inliers, x="price", y="predicted_price_ngn", opacity=0.45,
+                                    title="Actual listing price vs model estimate",
+                                    labels={"price": "Actual price (NGN)", "predicted_price_ngn": "Estimated price (NGN)"})
+            low = float(min(inliers["price"].min(), inliers["predicted_price_ngn"].min()))
+            high = float(max(inliers["price"].max(), inliers["predicted_price_ngn"].max()))
+            comparison.add_shape(type="line", x0=low, y0=low, x1=high, y1=high,
+                                 line={"color": "#ef4444", "dash": "dash"})
+            st.plotly_chart(comparison, use_container_width=True)
 
-                col1, col2 = st.columns(2)
-                with col1:
-                    fig = px.scatter(x=actual, y=predicted, opacity=0.65, title="Actual vs predicted prices",
-                                     labels={'x': 'Actual price', 'y': 'Predicted price'})
-                    low, high = min(actual.min(), predicted.min()), max(actual.max(), predicted.max())
-                    fig.add_shape(type='line', x0=low, y0=low, x1=high, y1=high, line=dict(color='#ef4444', dash='dash'))
-                    st.plotly_chart(fig, use_container_width=True)
-                with col2:
-                    fig = px.scatter(x=predicted, y=residuals, opacity=0.65, title="Residuals by predicted price",
-                                     labels={'x': 'Predicted price', 'y': 'Residual (actual − predicted)'})
-                    fig.add_hline(y=0, line_dash='dash', line_color='#ef4444')
-                    st.plotly_chart(fig, use_container_width=True)
+        left, right = st.columns(2)
+        with left:
+            st.plotly_chart(px.histogram(inliers, x="residual_ngn", nbins=45,
+                                         title="Residuals on available inlier listings",
+                                         labels={"residual_ngn": "Actual minus estimated (NGN)"}), use_container_width=True)
+        with right:
+            top_towns = inliers["town"].value_counts().head(10).index
+            town_data = inliers[inliers["town"].isin(top_towns)]
+            st.plotly_chart(px.box(town_data, x="town", y="price", points=False,
+                                   title="Prices in the 10 most represented towns",
+                                   labels={"town": "Town", "price": "Price (NGN)"}), use_container_width=True)
 
-                col1, col2 = st.columns(2)
-                with col1:
-                    fig = px.histogram(x=residuals, nbins=30, title="Distribution of prediction errors",
-                                       labels={'x': 'Residual (actual − predicted)', 'y': 'Homes'})
-                    fig.add_vline(x=0, line_dash='dash', line_color='#ef4444')
-                    st.plotly_chart(fig, use_container_width=True)
-                with col2:
-                    impact = pd.DataFrame({'Feature': feature_names, 'Impact (price per 1 SD)': np.asarray(model.coef_).ravel()})
-                    impact = impact.loc[impact['Impact (price per 1 SD)'].abs().nlargest(10).index].sort_values('Impact (price per 1 SD)')
-                    fig = px.bar(impact, x='Impact (price per 1 SD)', y='Feature', orientation='h',
-                                 color='Impact (price per 1 SD)', color_continuous_scale='RdBu', color_continuous_midpoint=0,
-                                 title="Top model drivers")
-                    fig.update_layout(coloraxis_showscale=False)
-                    st.plotly_chart(fig, use_container_width=True)
-                with st.expander("View source data"):
-                    st.dataframe(df, use_container_width=True)
-    except FileNotFoundError:
-        st.error("Housing.csv not found.")
-    except Exception as e:
-        st.error(f"Could not generate analysis charts: {e}")
+        if hasattr(model, "feature_importances_") and len(model.feature_importances_) == len(feature_names):
+            importance = pd.DataFrame({"Feature": feature_names, "Importance": model.feature_importances_})
+            importance = importance.nlargest(15, "Importance").sort_values("Importance")
+            st.plotly_chart(px.bar(importance, x="Importance", y="Feature", orientation="h",
+                                   title="Top model features"), use_container_width=True)
+        with st.expander("View Lagos source data"):
+            st.dataframe(data, use_container_width=True)
+    except Exception as exc:
+        st.error(f"Could not generate Lagos analysis: {exc}")
 
-elif page == "📋 Documentation":
-    st.markdown('<h1 class="main-header">📋 Documentation & Help</h1>', unsafe_allow_html=True)
-    doc_tabs = st.tabs(["📖 User Guide", "📊 Data Dictionary", "❓ FAQ"])
-    
-    with doc_tabs[0]:
-        st.markdown("""
-        ### 📖 User Guide
-        1. **Single Prediction**: Enter values in the sliders and click predict.
-        2. **Analysis**: Check the 'Data Analysis' tab for market trends.
-        3. **Retraining**: Advanced users can adjust parameters in 'Advanced Features'.
-        """)
+else:
+    st.markdown('<h1 class="main-header">Documentation</h1>', unsafe_allow_html=True)
+    st.markdown("""
+    ### Using the predictor
+    Enter bedrooms, bathrooms, toilets, parking spaces, property type, and Lagos town for a single estimate. For batch predictions, upload a CSV with those same columns.
 
-    with doc_tabs[1]:
-        st.markdown("""
-        ### 📊 Data Dictionary
-        | Feature | Description |
-        |---|---|
-        | **Price** | Target Price in INR |
-        | **Area** | Square footage of property |
-        | **Luxury Score** | Derived score based on amenities (0-5) |
-        """)
+    ### Dataset fields
+    | Field | Meaning |
+    |---|---|
+    | `price` | Listing price in Nigerian naira (NGN) |
+    | `bedrooms` | Bedroom count |
+    | `bathrooms` | Bathroom count |
+    | `toilets` | Toilet count |
+    | `parking_space` | Parking-space count |
+    | `title` | Property type |
+    | `town` | Lagos town or neighborhood |
 
-    with doc_tabs[2]:
-        st.markdown("""
-        ### ❓ FAQ
-        **Q: Why is the price so high?** A: The model considers Area and Air Conditioning as the highest price drivers.
-        """)
+    The model uses the features available in `lagos_set.csv`. Its predictions are estimates and can miss individual listing prices, especially where area, condition, and finer location details are unavailable.
+    """)
