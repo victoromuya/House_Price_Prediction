@@ -102,6 +102,11 @@ def predict_prices(properties, model, scaler, feature_names, info):
     # Apply the fixed Lekki market adjustment to every prediction path.
     lekki_mask = properties["town"].fillna("").astype(str).str.strip().str.casefold().eq("lekki").to_numpy()
     prediction[lekki_mask] += 50_000_000
+
+    # Add NGN 5M for each bedroom, bathroom, toilet, or parking space above two.
+    count_columns = ["bedrooms", "bathrooms", "toilets", "parking_space"]
+    extra_units = properties[count_columns].apply(pd.to_numeric, errors="coerce").sub(2).clip(lower=0)
+    prediction += extra_units.sum(axis=1).to_numpy(dtype=float) * 5_000_000
     return prediction
 
 
@@ -127,8 +132,13 @@ with st.sidebar:
         st.markdown("### Model information")
         st.metric("Selected model", preprocessing_info.get("model_type", "N/A"))
         performance = preprocessing_info.get("model_performance", {})
-        if performance.get("test_r2") is not None:
-            st.metric("Held-out test R²", f"{performance['test_r2']:.3f}")
+        if performance:
+            if performance.get("test_r2") is not None:
+                st.metric("Held-out R²", f"{performance['test_r2']:.3f}")
+            if performance.get("test_mae") is not None:
+                st.caption(f"Held-out MAE: NGN {performance['test_mae']:,.0f}")
+            if performance.get("test_rmse") is not None:
+                st.caption(f"Held-out RMSE: NGN {performance['test_rmse']:,.0f}")
         st.caption("Prices are estimated in Nigerian naira (NGN).")
     elif model_error:
         st.error(f"Model files could not be loaded: {model_error}")
@@ -222,7 +232,7 @@ elif page == "Home & Prediction":
             st.dataframe(town_summary.sort_values("median_price_ngn", ascending=False), use_container_width=True)
 
 elif page == "Data Analysis":
-    st.markdown('<h1 class="main-header">Lagos Data Analysis</h1>', unsafe_allow_html=True)
+    st.markdown('<h1 class="main-header">Lagos House Prediction Analysis</h1>', unsafe_allow_html=True)
     st.write("Explore the imported Lagos listings and the model estimates. Predictions are not a held-out evaluation score.")
     data = lagos_data.copy()
     data["price"] = pd.to_numeric(data["price"], errors="coerce")

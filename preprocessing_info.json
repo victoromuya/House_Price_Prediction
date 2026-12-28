@@ -2,10 +2,13 @@
     "dataset": "nigeria_houses_data.csv",
     "state_filter": "Lagos",
     "target_transform": "log1p(price); predictions inverse-transformed with expm1",
-    "outlier_rule": "Remove prices above expm1(training log-price Q3 + 1.5 * IQR)",
-    "price_upper_cutoff_ngn": 810765803.7612782,
-    "train_price_outliers_removed": 473,
-    "test_price_outliers_removed": 115,
+    "outlier_rule": "Train through the 99.5th percentile of training log-price; retain the prior IQR range at full weight and weight added upper-tail rows at 0.10.",
+    "price_upper_cutoff_ngn": 1699999999.9999986,
+    "legacy_iqr_cutoff_ngn": 810765803.7612782,
+    "training_price_percentile": 0.995,
+    "extended_tail_sample_weight": 0.1,
+    "train_price_outliers_removed": 80,
+    "test_price_outliers_removed": 28,
     "original_columns": [
         "bedrooms",
         "bathrooms",
@@ -83,10 +86,32 @@
         "title",
         "town"
     ],
-    "model_type": "Random Forest",
+    "model_type": "Random Forest (expanded price band)",
     "model_performance": {
-        "test_r2": 0.6280079966230788,
-        "test_rmse": 79474747.07603319,
-        "test_mae": 46042804.5471657
+        "test_r2": 0.6991814699419643,
+        "test_rmse": 115736760.43743894,
+        "test_mae": 56243189.37466387,
+        "test_mape": 0.4418485029455879
+    },
+    "legacy_price_band_performance": {
+        "n": 3574,
+        "test_r2": 0.6104987992842363,
+        "test_rmse": 81323629.45227295,
+        "test_mae": 46395057.28870038,
+        "test_mape": 0.44335819771632307
+    },
+    "extended_price_band_performance": {
+        "n": 87,
+        "test_r2": -5.457926512853202,
+        "test_rmse": 540352383.3684874,
+        "test_mae": 460808983.34286404,
+        "test_mape": 0.3798295476512545
+    },
+    "supported_price_band_performance": {
+        "n": 3661,
+        "test_r2": 0.6991814699419643,
+        "test_rmse": 115736760.43743894,
+        "test_mae": 56243189.37466387,
+        "test_mape": 0.4418485029455879
     }
 }
